@@ -37,6 +37,13 @@ sandbox). Load `shared-foundation-dependency-and-associations.md` alongside this
 - **Flow can't reference a queue/Lambda/Lex/bot** — the target must **exist and be associated** to
   the instance (`IntegrationAssociation`) *before* the flow, and ARNs must be injected into the
   stringified `Content` via `Fn::Sub` (never hard-coded).
+- **"The Lambda Function Returned An Error" on a Lambda that succeeded** — Contact-flow
+  `InvokeLambdaFunction` with `ResponseValidation: ResponseType=STRING_MAP` requires the Lambda to
+  return a **flat map of string→string**. A list or nested object value in the response causes
+  Connect to report "The Lambda Function Returned An Error" and take the error branch — even though
+  the Lambda ran to 200 with no exception (including completing side-effects like
+  `UpdateSessionData`). Fix: ensure every value in the return dict is a plain string (e.g.
+  `",".join(items)` for lists).
 
 ## Foundation
 
@@ -76,10 +83,35 @@ sandbox). Load `shared-foundation-dependency-and-associations.md` alongside this
   even though CFN marks it optional).
 - **"Prompt is not in expected YAML format"** — the orchestration `AIPrompt` YAML needs **both**
   `system:` and `messages:` top-level keys.
+- **"Prompt must not contain illegally formatted variable names"** — **any** `{{...}}` in the
+  prompt is parsed as a variable reference. Only valid `{{$....}}` forms are allowed. A literal
+  example like `{{CUSTOMER_PHONE}}` (e.g. in a guardrail "never use a placeholder like
+  {{CUSTOMER_PHONE}}") triggers this error. Rephrase or remove the offending text. Underscores in
+  Custom keys are fine — `{{$.Custom.phone_number}}` saves and resolves correctly.
+- **`{{$.Custom.*}}` renders empty / agent doesn't see custom data** — Custom prompt variables are
+  populated **only** via `qconnect UpdateSessionData`. Lex session attributes and contact
+  attributes do NOT populate them. If the variable isn't set via the API, it silently interpolates
+  to an empty string. Fix: add an `InvokeLambdaFunction` block (between `CreateWisdomSession` and
+  `ConnectParticipantWithLexBot`) that calls `UpdateSessionData` with the data. See the "Passing
+  custom data" section in `ai-agents-instructions.md`.
 - **Agent version ARN wrong in the flow** — `AIAgent.AIAgentArn` **already ends in `:$LATEST`**; use
   it as-is, don't append.
 - **Model id rejected** — use the **regional cross-region inference profile** (e.g. `au.anthropic...`
   in ap-southeast-2); the CFN docs' model list is not exhaustive.
+
+### How to trace an AI agent turn (`qconnect list-spans`)
+
+- **`aws qconnect list-spans --assistant-id <id> --session-id <id>`** returns per-turn spans:
+  `invoke_agent` / `inference` / `execute_tool`, each with `inputMessages`, `outputMessages`
+  (`text` / `toolUse{name,arguments}` / `toolResult` / `reasoning`), and the **resolved
+  `systemInstructions`** — great for confirming whether a `{{$.Custom.*}}` variable actually
+  resolved or rendered empty.
+- **Resolve contactId → sessionId:**
+  `aws qconnect search-sessions --assistant-id <id> --search-expression '{"filters":[{"field":"NAME","operator":"EQUALS","value":"<contactId>"}]}'`
+  (session `NAME` == contactId; only `EQUALS` is supported — you can't list "latest"). Or:
+  `aws connect describe-contact --instance-id <id> --contact-id <id>` → `.Contact.WisdomInfo.SessionArn`.
+- This is how hypotheses are verified: check the resolved system prompt in the span to see if
+  the Custom variable populated or stayed empty.
 
 ## AgentCore Gateway tools
 
@@ -127,6 +159,18 @@ sandbox). Load `shared-foundation-dependency-and-associations.md` alongside this
   faster model where acceptable, and keep tool schemas tight.
 - For deeper latency analysis, capture Q in Connect + Lex + Connect logs together and align on the
   `contactId` / `traceId`.
+
+## WhatsApp / End User Messaging Social (channel-specific)
+
+- **JPEG/PNG must be ≤ 5 MB** — `PostWhatsAppMessageMedia` returns
+  `InvalidParametersException: Provided parameters are not valid` on oversize (misleading error).
+  Video/audio limit is 16 MB; documents 100 MB.
+- **`originationPhoneNumberId`** for `SendWhatsAppMessage`/`PostWhatsAppMessageMedia` is the AWS
+  End User Messaging Social **"Phone number ID"** (format `phone-number-id-...` or the ARN) —
+  **not** Meta's phone-number id.
+- **Sending media = 2 steps:** `post_whatsapp_message_media` (uploads from S3 → mediaId) then
+  `send_whatsapp_message` (`type:"image"`, `image:{id}`). Message body is the WhatsApp Cloud API
+  JSON; interactive buttons/lists use `type:"interactive"`.
 
 ## Definition of done
 

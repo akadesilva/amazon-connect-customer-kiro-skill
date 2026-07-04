@@ -192,6 +192,10 @@ Escalation/handoff (folded into `author-flow`) = `UpdateContactTargetQueue` →
   `ResponseValidation`{`ResponseType` "STRING_MAP"|"JSON"}.
 - **Result:** response available under **`$.External`**. **Conditions:** none. **Errors:** `NoMatchingError`.
 - **All channels, all flow types.** (This is the v1 AgentCore/Bedrock seam.)
+- **STRING_MAP constraint:** when `ResponseType=STRING_MAP`, the Lambda **must** return a flat
+  `dict[str, str]`. Any value that is a list, nested object, int, or bool causes Connect to
+  report "The Lambda Function Returned An Error" and take the error branch — even if the Lambda
+  executed successfully (HTTP 200, no exception). Always stringify non-string values.
 
 ### `UpdateContactTargetQueue` (UI: Set working queue)
 - **Params:** exactly one of `QueueId` (ID/ARN) **or** `AgentId` (agent queue); static or single JSONPath.

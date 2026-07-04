@@ -164,6 +164,14 @@ brain wiring (Lex bot, Lambda, associations) is owned by the `ai-agents` sub-ski
 - `GetParticipantInput` on chat (voice-only) or `Wait` on voice (chat-only).
 - Hard-coding ARNs instead of `Fn::Sub` — breaks portability and the deploy.
 - `InvocationTimeLimitSeconds` > 8 for `InvokeLambdaFunction`.
+- **`InvokeLambdaFunction` with `STRING_MAP` response type:** the Lambda must return a **flat
+  dict of string→string**. Any list or nested value causes "The Lambda Function Returned An
+  Error" even though the Lambda succeeded (HTTP 200). Stringify all values.
+- **"Connect assistant" block vs self-service AI-agent flow config:** the admin guide's
+  `connect-assistant-block.html` describes the `CreateWisdomSession` action framed for
+  **agent-assist** (real-time recommendations to a human agent). For a **self-service AI agent**,
+  the same underlying `CreateWisdomSession` action is already emitted by the AI-agent flow
+  config — don't add an extra "Connect assistant" block; the session is already being created.
 
 ## Definition of done
 

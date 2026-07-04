@@ -362,6 +362,81 @@ clean, and only then rely on it in the stack.
     stack for ~1 hour. Develop it out-of-band (`update-function-code` + `invoke` with synthetic
     events) before wiring it as `Custom::`.
 
+## Passing custom data to the AI agent (e.g. caller phone number)
+
+The AI prompt supports `{{$.Custom.<KEY>}}` variables — the **only** extensibility point. These
+are populated **exclusively** by the `qconnect UpdateSessionData` API. Neither Lex session
+attributes nor contact attributes populate them.
+
+**Key facts (verified):**
+- `{{$.Custom.phone_number}}` (or any Custom key) renders as an **empty string** if not set via
+  `UpdateSessionData` — silent, no error.
+- Underscores in Custom keys are fine (`phone_number` works).
+- **Any** `{{...}}` in the prompt that is not a valid `{{$....}}` variable triggers a save error:
+  *"Prompt must not contain illegally formatted variable names"*. A literal example like
+  `{{CUSTOMER_PHONE}}` in guardrail text triggers this — escape or rephrase.
+- Documented prompt variables: `transcript`, `contentExcerpt`, `query`, `locale`, `Custom.*`.
+  Others (`contactId`, `conversationHistory`, `toolConfigurationList`, `dateTime`, …) are
+  runtime-injected / undocumented.
+
+### Flow pattern: self-contained Lambda to set Custom session data
+
+Use an **`InvokeLambdaFunction`** block that calls `UpdateSessionData`. It must run:
+- **AFTER** `CreateWisdomSession` (there's no session to update until it exists), and
+- **BEFORE** `ConnectParticipantWithLexBot` (the first AI turn reads Custom vars from the session).
+
+The session is created **per branch** (each AI-agent branch has its own `CreateWisdomSession`),
+so the Lambda block must live in each branch that needs custom data.
+
+**The Lambda needs no flow parameters** — derive everything from the `ContactFlowEvent`:
+- Phone: `event['Details']['ContactData']['CustomerEndpoint']['Address']` (or a contact attribute).
+- Session: call `connect.describe_contact(InstanceId, ContactId)` →
+  `Contact.WisdomInfo.SessionArn`, then parse `arn:...:session/<assistantId>/<sessionId>`.
+- Call `qconnect.update_session_data(assistantId, sessionId, data=[{"key":"phone_number","value":{"stringValue":"..."}}])`.
+
+**IAM:** `connect:DescribeContact` + `qconnect:UpdateSessionData`. Associate the Lambda with the
+instance (`IntegrationAssociation`, `LAMBDA_FUNCTION`).
+
+**Return value:** the flow block uses `ResponseValidation: ResponseType=STRING_MAP`, so the Lambda
+**must return a flat map of string→string only**. A list or nested object value makes Connect
+report "The Lambda Function Returned An Error" and take the error branch — even if the Lambda ran
+successfully. See the troubleshoot entry for details.
+
+### Worked flow ordering (4 blocks before the Lex turn)
+
+```
+CreateWisdomSession (assistant ARN)
+  → UpdateContactData (store $.Wisdom.SessionArn)
+    → InvokeLambdaFunction (session-data-updater — sets Custom vars)
+      → ConnectParticipantWithLexBot (Lex alias + AI agent ARN session attribute)
+```
+
+### Reference Lambda implementation
+
+See `references/examples/session-data-updater/lambda_function.py` — a self-contained Lambda that:
+- Derives everything from the `ContactFlowEvent` (no flow parameters needed).
+- Resolves the Wisdom session via `DescribeContact` → `WisdomInfo.SessionArn`.
+- Calls `qconnect.update_session_data` with `phone_number` + any extra flow params.
+- Returns a flat STRING_MAP (all values are strings).
+
+IAM for the Lambda role: `connect:DescribeContact` + `qconnect:UpdateSessionData`.
+
+Then reference `{{$.Custom.phone_number}}` in the orchestration prompt:
+```
+system: |
+    ...
+    The caller's phone number is {{$.Custom.phone_number}}.
+    ...
+```
+
+## AgentCore Gateway tool context (no Connect identifiers)
+
+A gateway tool Lambda only receives the tool `event` (arguments) plus
+`context.client_context.custom` with `bedrockAgentCoreToolName`, `...GatewayId`, `...TargetId`,
+and request ids. **No Connect contactId or sessionId is passed.** If a tool needs them, the agent
+must pass them as explicit arguments (e.g. via a `{{$.contactId}}` prompt variable — but that is
+undocumented/runtime-injected, so verify it resolves before relying on it).
+
 ## Pitfalls (verified by deploy)
 
 - AI agent attaches via `LexSessionAttributes["x-amz-lex:q-in-connect:ai-agent-arn"]`.
